@@ -14,7 +14,7 @@ import {
   dayProfit,
   fmtDayShort,
   fmtMoney,
-  landlordPctFor,
+  landlordShareFor,
   parseDateStr,
   parseSquareReport,
   round2,
@@ -288,9 +288,16 @@ export function ProfitView({
     const rates = [...new Set(monthRows.map((r) => r.p.landlordPct))].sort(
       (a, b) => a - b,
     );
+    const lessFees = monthRows.filter((r) => r.p.landlordLessFees).length;
+    const suffix =
+      lessFees === 0
+        ? ""
+        : lessFees === monthRows.length
+          ? ", less card fees"
+          : ", partly less card fees";
     if (rates.length === 0) return `${Number(settings.landlord_pct)}%`;
-    if (rates.length === 1) return `${rates[0]}%`;
-    return `${rates[0]}–${rates[rates.length - 1]}%`;
+    if (rates.length === 1) return `${rates[0]}%${suffix}`;
+    return `${rates[0]}–${rates[rates.length - 1]}%${suffix}`;
   }, [monthRows, settings.landlord_pct]);
 
   // What's actually left after the landlord's cut and the month's rent.
@@ -332,6 +339,7 @@ export function ProfitView({
           work_date: s.work_date,
           net: Number(s.net_sales),
           profit: p.profit,
+          fees: Number(s.fees),
           landlord: p.landlordShare,
         };
       }),
@@ -340,7 +348,8 @@ export function ProfitView({
 
   const overhead = useMemo(
     () => ({
-      landlordPct: (dateStr: string) => landlordPctFor(dateStr, settings),
+      landlordShare: (dateStr: string, net: number, fees: number) =>
+        landlordShareFor(dateStr, net, fees, settings),
       monthlyRent: Number(settings.monthly_rent),
     }),
     [settings],
@@ -659,10 +668,14 @@ export function ProfitView({
       notify("Percentage has to be between 0 and 100");
       return;
     }
+    const lessFees = data.get("less_fees") === "on";
     const existing = (settings.landlord_rate_changes ?? []).filter(
       (c) => c.from !== from,
     );
-    void saveRateChanges([...existing, { from, pct }]);
+    void saveRateChanges([
+      ...existing,
+      lessFees ? { from, pct, less_fees: true } : { from, pct },
+    ]);
     form.reset();
   }
 
@@ -1184,6 +1197,9 @@ export function ProfitView({
                           })}
                         </span>{" "}
                         · <span className="font-semibold text-charcoal">{c.pct}%</span>
+                        {c.less_fees && (
+                          <span className="text-muted"> less card fees</span>
+                        )}
                       </span>
                       <button
                         type="button"
@@ -1208,8 +1224,9 @@ export function ProfitView({
                 e.preventDefault();
                 addRateChange(e.currentTarget);
               }}
-              className="mt-2 flex items-end gap-2"
+              className="mt-2 flex flex-col gap-2"
             >
+              <div className="flex items-end gap-2">
               <label className="flex flex-1 flex-col gap-1">
                 <span className="text-[9px] font-semibold uppercase tracking-[0.15em] text-muted">
                   From
@@ -1244,6 +1261,19 @@ export function ProfitView({
               >
                 Add
               </button>
+              </div>
+              <label className="flex items-start gap-2 text-[10px] leading-relaxed text-muted">
+                <input
+                  type="checkbox"
+                  name="less_fees"
+                  className="mt-0.5 h-3.5 w-3.5 shrink-0 accent-charcoal"
+                />
+                <span>
+                  Take the percentage after card fees. Their cut becomes the
+                  rate on net sales minus the rate on that day&apos;s fees, so
+                  they carry their share of Square&apos;s processing.
+                </span>
+              </label>
             </form>
           </div>
 

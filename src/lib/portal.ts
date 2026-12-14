@@ -66,10 +66,24 @@ export type DailySales = {
   updated_at: string;
 };
 
-/** A dated change to the landlord's share, e.g. 10% -> 8% on 2026-09-16. */
+/**
+ * A dated change to the landlord's terms, e.g. 10% -> 8% on 2026-09-16.
+ *
+ * `less_fees` bills the percentage on net sales after Square's card fees
+ * rather than on net sales flat, so the landlord carries their share of the
+ * processing cost: 8% of gross less 8% of fees is simply 8% of (gross - fees).
+ */
 export type LandlordRateChange = {
   from: string; // YYYY-MM-DD, inclusive
   pct: number;
+  less_fees?: boolean;
+};
+
+/** The landlord's terms on a given day. */
+export type LandlordTerms = {
+  pct: number;
+  /** True when the percentage is billed on net sales after card fees. */
+  lessFees: boolean;
 };
 
 export type Settings = {
@@ -197,6 +211,10 @@ export type DayProfit = {
   cogs: number;
   /** The landlord share actually applied to this day, as a percentage. */
   landlordPct: number;
+  /** True when that percentage was billed after card fees, not on net flat. */
+  landlordLessFees: boolean;
+  /** The amount the percentage was taken on, so the share can be checked. */
+  landlordBase: number;
   /** Extra the co-packer's mix cost that day; 0 on our own-mix days. */
   mixUplift: number;
   labor: number;
@@ -210,20 +228,47 @@ export type DayProfit = {
  * before it, or the base rate when none applies. Editing a future rate can
  * never reprice a day already closed.
  */
-export function landlordPctFor(dateStr: string, settings: Settings): number {
+export function landlordTermsFor(
+  dateStr: string,
+  settings: Settings,
+): LandlordTerms {
   const changes = Array.isArray(settings.landlord_rate_changes)
     ? settings.landlord_rate_changes
     : [];
-  let pct = Number(settings.landlord_pct);
+  let terms: LandlordTerms = {
+    pct: Number(settings.landlord_pct),
+    lessFees: false,
+  };
   let best = "";
   for (const c of changes) {
     if (!c || typeof c.from !== "string" || !Number.isFinite(Number(c.pct))) continue;
     if (c.from <= dateStr && c.from >= best) {
       best = c.from;
-      pct = Number(c.pct);
+      terms = { pct: Number(c.pct), lessFees: c.less_fees === true };
     }
   }
-  return pct;
+  return terms;
+}
+
+/** The rate alone, for labelling. The share itself is landlordShareFor(). */
+export function landlordPctFor(dateStr: string, settings: Settings): number {
+  return landlordTermsFor(dateStr, settings).pct;
+}
+
+/**
+ * What the landlord is owed on a day's sales, under that day's terms. One
+ * definition for logged days and projected ones alike, so a forecast can't
+ * drift from what the Profit tab bills.
+ */
+export function landlordShareFor(
+  dateStr: string,
+  net: number,
+  fees: number,
+  settings: Settings,
+): number {
+  const terms = landlordTermsFor(dateStr, settings);
+  const base = terms.lessFees ? Number(net) - Number(fees) : Number(net);
+  return round2((base * terms.pct) / 100);
 }
 
 /** Netish profit for one day. Labor = that day's wages (hours × rate). */
@@ -252,11 +297,20 @@ export function dayProfit(
   const profit = round2(
     Number(sales.net_sales) - cogs - labor - Number(sales.fees),
   );
-  const landlordPct = landlordPctFor(sales.work_date, settings);
-  const landlordShare = round2((Number(sales.net_sales) * landlordPct) / 100);
+  const terms = landlordTermsFor(sales.work_date, settings);
+  // Terms that deduct fees bill on what actually landed in the account, so
+  // the landlord carries their share of Square's cut alongside us.
+  const landlordBase = round2(
+    terms.lessFees
+      ? Number(sales.net_sales) - Number(sales.fees)
+      : Number(sales.net_sales),
+  );
+  const landlordShare = round2((landlordBase * terms.pct) / 100);
   return {
     cogs,
-    landlordPct,
+    landlordPct: terms.pct,
+    landlordLessFees: terms.lessFees,
+    landlordBase,
     mixUplift,
     labor: round2(labor),
     profit,

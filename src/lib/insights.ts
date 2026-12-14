@@ -244,13 +244,18 @@ export type IncomeEntry = {
   work_date: string; // YYYY-MM-DD
   net: number; // net sales (revenue, excl. sales tax)
   profit: number; // netish profit: net sales - cups - wages - card fees
-  landlord: number; // that day's landlord share, billed at that day's rate
+  fees: number; // card fees, which some landlord terms deduct before the cut
+  landlord: number; // that day's landlord share, billed at that day's terms
 };
 
-/** Rent and the landlord's rate — the costs profit alone doesn't carry. */
+/** Rent and the landlord's terms — the costs profit alone doesn't carry. */
 export type OverheadOpts = {
-  /** Landlord share for a future date, as a percentage. */
-  landlordPct: (dateStr: string) => number;
+  /**
+   * The landlord's share of a day that hasn't happened yet, under the terms
+   * that will apply on it. Takes fees as well as sales because some terms
+   * bill on net of card fees, and a flat rate simply ignores the argument.
+   */
+  landlordShare: (dateStr: string, net: number, fees: number) => number;
   monthlyRent: number;
 };
 
@@ -289,15 +294,18 @@ export function projectIncome(
 
   const wdNet = new Array(7).fill(0);
   const wdProfit = new Array(7).fill(0);
+  const wdFees = new Array(7).fill(0);
   const wdCount = new Array(7).fill(0);
   for (const e of window) {
     const w = weekdayIndex(e.work_date);
     wdNet[w] += Number(e.net);
     wdProfit[w] += Number(e.profit);
+    wdFees[w] += Number(e.fees);
     wdCount[w]++;
   }
   const avgNet = (w: number) => (wdCount[w] ? wdNet[w] / wdCount[w] : 0);
   const avgProfit = (w: number) => (wdCount[w] ? wdProfit[w] / wdCount[w] : 0);
+  const avgFees = (w: number) => (wdCount[w] ? wdFees[w] / wdCount[w] : 0);
 
   const byDate = new Map(entries.map((e) => [e.work_date, e]));
   const y = today.getFullYear();
@@ -328,7 +336,7 @@ export function projectIncome(
       // Projected days take the rate that will apply on that future date,
       // not the rate baked into the past days being averaged.
       monthAfterLandlord +=
-        avgProfit(w) - (avgNet(w) * overhead.landlordPct(ds)) / 100;
+        avgProfit(w) - overhead.landlordShare(ds, avgNet(w), avgFees(w));
       monthDaysProjected++;
     }
   }
@@ -343,7 +351,7 @@ export function projectIncome(
     ninetyGross += avgNet(w);
     ninetyNet += avgProfit(w);
     ninetyAfterLandlord +=
-      avgProfit(w) - (avgNet(w) * overhead.landlordPct(ds)) / 100;
+      avgProfit(w) - overhead.landlordShare(ds, avgNet(w), avgFees(w));
   }
 
   const monthRent = round2(Number(overhead.monthlyRent));
@@ -436,14 +444,13 @@ export function simulateIncome(
   if (window.length === 0) window = entries;
 
   // Observed days grouped by weekday.
-  const byWeekday: { net: number; profit: number }[][] = Array.from(
-    { length: 7 },
-    () => [],
-  );
+  const byWeekday: { net: number; profit: number; fees: number }[][] =
+    Array.from({ length: 7 }, () => []);
   for (const e of window) {
     byWeekday[weekdayIndex(e.work_date)].push({
       net: Number(e.net),
       profit: Number(e.profit),
+      fees: Number(e.fees),
     });
   }
 
@@ -452,8 +459,9 @@ export function simulateIncome(
   const y = today.getFullYear();
   const m = today.getMonth();
   const daysInMonth = new Date(y, m + 1, 0).getDate();
-  // Each future day carries the landlord rate that will apply on it.
-  const monthFuture: { w: number; pct: number }[] = [];
+  // Each future day keeps its date, so the drawn day is billed at the terms
+  // that will apply on it rather than the ones baked into the day drawn.
+  const monthFuture: { w: number; ds: string }[] = [];
   let monthActualGross = 0;
   let monthActualNet = 0;
   let monthActualAfterLandlord = 0;
@@ -465,16 +473,13 @@ export function simulateIncome(
       monthActualNet += Number(e.profit);
       monthActualAfterLandlord += Number(e.profit) - Number(e.landlord);
     } else if (ds >= todayStr) {
-      monthFuture.push({ w: weekdayIndex(ds), pct: overhead.landlordPct(ds) });
+      monthFuture.push({ w: weekdayIndex(ds), ds });
     }
   }
-  const ninetyDays: { w: number; pct: number }[] = [];
+  const ninetyDays: { w: number; ds: string }[] = [];
   for (let i = 0; i < 90; i++) {
     const day = addDays(today, i);
-    ninetyDays.push({
-      w: (day.getDay() + 6) % 7,
-      pct: overhead.landlordPct(toDateStr(day)),
-    });
+    ninetyDays.push({ w: (day.getDay() + 6) % 7, ds: toDateStr(day) });
   }
   const monthRent = Number(overhead.monthlyRent);
   const ninetyRent = (Number(overhead.monthlyRent) * 90) / DAYS_PER_MONTH;
@@ -496,7 +501,7 @@ export function simulateIncome(
     let mGross = monthActualGross;
     let mNet = monthActualNet;
     let mAfter = monthActualAfterLandlord;
-    for (const { w, pct } of monthFuture) {
+    for (const { w, ds } of monthFuture) {
       const obs = byWeekday[w];
       if (obs.length === 0) continue; // no data for that weekday -> $0
       const pick = obs[Math.floor(rng() * obs.length)];
@@ -504,18 +509,18 @@ export function simulateIncome(
       mNet += pick.profit;
       // The landlord takes a cut of whatever that drawn day actually sold,
       // so the take-home band widens with sales instead of being a shift.
-      mAfter += pick.profit - (pick.net * pct) / 100;
+      mAfter += pick.profit - overhead.landlordShare(ds, pick.net, pick.fees);
     }
     let nGross = 0;
     let nNet = 0;
     let nAfter = 0;
-    for (const { w, pct } of ninetyDays) {
+    for (const { w, ds } of ninetyDays) {
       const obs = byWeekday[w];
       if (obs.length === 0) continue;
       const pick = obs[Math.floor(rng() * obs.length)];
       nGross += pick.net;
       nNet += pick.profit;
-      nAfter += pick.profit - (pick.net * pct) / 100;
+      nAfter += pick.profit - overhead.landlordShare(ds, pick.net, pick.fees);
     }
     mg.push(mGross);
     mn.push(mNet);

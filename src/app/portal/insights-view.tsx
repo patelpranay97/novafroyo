@@ -10,6 +10,7 @@ import {
   fmtMoney,
   fmtHours,
   landlordPctFor,
+  landlordTermsFor,
   round2,
   parseDateStr,
   toDateStr,
@@ -73,9 +74,15 @@ function rateLabel(dates: string[], settings: Settings): string {
   const rates = [...new Set(dates.map((d) => landlordPctFor(d, settings)))].sort(
     (a, b) => a - b,
   );
+  // Only claim the fee deduction when it held for every day in the window;
+  // a window that straddles the change just names the rates.
+  const allLessFees =
+    dates.length > 0 &&
+    dates.every((d) => landlordTermsFor(d, settings).lessFees);
+  const suffix = allLessFees ? " less card fees" : "";
   if (rates.length === 0) return `${Number(settings.landlord_pct)}%`;
-  if (rates.length === 1) return `${rates[0]}%`;
-  return `${rates[0]}–${rates[rates.length - 1]}%`;
+  if (rates.length === 1) return `${rates[0]}%${suffix}`;
+  return `${rates[0]}–${rates[rates.length - 1]}%${suffix}`;
 }
 
 function Delta({ pct }: { pct: number | null }) {

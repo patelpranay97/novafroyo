@@ -22,6 +22,7 @@ import {
   toDateStr,
 } from "@/lib/portal";
 import { fetchDayWeather, fetchRangeWeather } from "@/lib/weather";
+import type { SquareDay } from "@/lib/square";
 import {
   type IncomeRange,
   projectIncome,
@@ -184,6 +185,7 @@ export function ProfitView({
   const [wxAuto, setWxAuto] = useState(false);
   const wxAbort = useRef<AbortController | null>(null);
   const [fillBusy, setFillBusy] = useState(false);
+  const [sqBusy, setSqBusy] = useState(false);
   const [form, setForm] = useState<FormState>({ ...emptyForm });
   const [paste, setPaste] = useState("");
   const [busy, setBusy] = useState(false);
@@ -452,6 +454,82 @@ export function ProfitView({
   );
 
   /** Backfill every weather-less day this month in one request. */
+  /**
+   * Pull the viewed month from Square and save every day that has no sales
+   * row yet. Days already logged are left alone: a figure corrected by hand
+   * shouldn't be quietly replaced by a fresh read.
+   */
+  async function pullFromSquare() {
+    setSqBusy(true);
+    const lastOfMonth = new Date(year, month + 1, 0).getDate();
+    const start = `${prefix}-01`;
+    const monthEnd = `${prefix}-${String(lastOfMonth).padStart(2, "0")}`;
+    // Never ask for days that haven't happened yet.
+    const end = monthEnd < todayStr ? monthEnd : todayStr;
+    try {
+      const { data } = await supabase.auth.getSession();
+      const token = data.session?.access_token;
+      if (!token) throw new Error("Session expired — sign in again");
+      const res = await fetch("/api/square", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({ start, end }),
+      });
+      const body = (await res.json().catch(() => ({}))) as {
+        days?: SquareDay[];
+        unmapped?: string[];
+        error?: string;
+      };
+      if (!res.ok) throw new Error(body.error ?? "Square request failed");
+      const days = body.days ?? [];
+      const fresh = days.filter((d) => !salesByDate.has(d.work_date));
+      if (fresh.length === 0) {
+        notify(
+          days.length === 0
+            ? "Square has no sales for those days"
+            : "Every day Square knows about is already logged",
+        );
+        return;
+      }
+      const stamp = new Date().toISOString();
+      const { error } = await supabase.from("daily_sales").upsert(
+        fresh.map((d) => ({
+          work_date: d.work_date,
+          net_sales: d.net_sales,
+          tax: d.tax,
+          fees: d.fees,
+          mini_cups: d.mini_cups,
+          regular_cups: d.regular_cups,
+          super_cups: d.super_cups,
+          toppings: d.toppings,
+          updated_at: stamp,
+        })),
+      );
+      if (error) throw new Error(error.message);
+      // Tips only for days that had none — the Week tab owns that figure.
+      const tipRows = fresh
+        .filter((d) => d.tips > 0 && !tipsByDate.has(d.work_date))
+        .map((d) => ({ work_date: d.work_date, amount: d.tips, updated_at: stamp }));
+      if (tipRows.length > 0) await supabase.from("tips").upsert(tipRows);
+      await onChange();
+      const already = days.length - fresh.length;
+      notify(
+        `Pulled ${fresh.length} day${fresh.length === 1 ? "" : "s"} from Square` +
+          (already > 0 ? ` · ${already} already logged` : "") +
+          (body.unmapped?.length
+            ? ` · not counted as cups: ${body.unmapped.join(", ")}`
+            : ""),
+      );
+    } catch (err) {
+      notify(err instanceof Error ? err.message : "Couldn't reach Square");
+    } finally {
+      setSqBusy(false);
+    }
+  }
+
   async function fillMonthWeather() {
     if (missingWeather.length === 0) return;
     setFillBusy(true);
@@ -907,6 +985,20 @@ export function ProfitView({
           ),
         )}
       </div>
+
+      {missingColumns.length === 0 && salesReady && (
+        <p className="-mt-1 text-center text-[10px] text-muted/80">
+          <button
+            type="button"
+            disabled={sqBusy}
+            onClick={pullFromSquare}
+            className="font-semibold text-charcoal underline underline-offset-2 transition hover:text-muted disabled:opacity-50"
+          >
+            {sqBusy ? "Pulling…" : "Pull from Square"}
+          </button>{" "}
+          · fills any day this month with no sales logged
+        </p>
+      )}
 
       {missingColumns.length === 0 && missingWeather.length > 0 && (
         <p className="-mt-1 text-center text-[10px] text-muted/80">

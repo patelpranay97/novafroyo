@@ -48,6 +48,40 @@ Production (and Preview), then **redeploy**.
 Visit `novafroyo.com/portal`, sign in with the email + password from step 3.
 Add your employees in the Team tab and you're off.
 
+## 6. Pull sales from Square (optional)
+
+The Profit tab has a **Pull from Square** link that fills in any day this month
+with no sales logged: net sales, tax, card fees, cup counts by size, extra
+toppings and tips. It only ever adds missing days — anything already logged,
+or corrected by hand, is left alone.
+
+It needs one key:
+
+1. Go to [developer.squareup.com](https://developer.squareup.com/apps) and sign
+   in with the Square account that owns the shop.
+2. Create an application (any name), open it, and switch to **Production**.
+3. Copy the **Production Access Token**. It needs read access to Orders,
+   Payments and Catalog — nothing that can take money or change the menu.
+4. Add it in Vercel as `SQUARE_ACCESS_TOKEN` (Project → Settings →
+   Environment Variables), then **redeploy**. For local work, put the same
+   line in `.env.local`.
+
+```
+SQUARE_ACCESS_TOKEN=EAAA...
+```
+
+Two optional overrides: `SQUARE_LOCATION_ID` pins a specific location (by
+default the first active one is used, which is correct while there's one
+shop), and `SQUARE_API_VERSION` pins a Square API version if you ever need to.
+
+The token stays on the server. It is read only by `/api/square`, which also
+checks that the caller is signed in to the portal before it answers, so the
+route can't be used to read your sales figures from outside.
+
+**Menu changes matter.** Cups are counted by Square catalog item. If you add a
+new size or rebuild an item, the pull reports it as "not counted as cups"
+rather than guessing — tell me and I'll map it in `src/lib/square.ts`.
+
 ## Security
 
 Three things keep the portal private. All three should be true:

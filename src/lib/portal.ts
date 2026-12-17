@@ -59,6 +59,8 @@ export type DailySales = {
   regular_cups: number;
   super_cups: number;
   toppings: number;
+  /** Pints sold; absent on rows older than migration-pints. */
+  pints?: number;
   /** Which mix ran that day; absent on rows older than migration-mix-weather. */
   mix_source?: MixSource;
   weather?: Weather | null;
@@ -92,6 +94,8 @@ export type Settings = {
   regular_cost: number;
   super_cost: number;
   topping_cost: number;
+  /** All-in cost of a pint on our own mix: yogurt + 4 toppings + packaging. */
+  pint_cost: number;
   /** The share in force before the earliest entry in landlord_rate_changes. */
   landlord_pct: number;
   landlord_rate_changes: LandlordRateChange[];
@@ -103,6 +107,7 @@ export type Settings = {
   mini_oz: number;
   regular_oz: number;
   super_oz: number;
+  pint_oz: number;
   updated_at: string;
 };
 
@@ -112,6 +117,7 @@ export const DEFAULT_SETTINGS: Settings = {
   regular_cost: 1.89,
   super_cost: 2.61,
   topping_cost: 0.5,
+  pint_cost: 4.115,
   landlord_pct: 10,
   landlord_rate_changes: [],
   monthly_rent: 3500,
@@ -120,6 +126,7 @@ export const DEFAULT_SETTINGS: Settings = {
   mini_oz: 6,
   regular_oz: 8,
   super_oz: 10,
+  pint_oz: 16,
   updated_at: "",
 };
 
@@ -135,6 +142,7 @@ export type ParsedSquareReport = {
   regular_cups: number | null;
   super_cups: number | null;
   toppings: number | null;
+  pints: number | null;
 };
 
 const MONTH_ABBR: Record<string, number> = {
@@ -159,6 +167,7 @@ export function parseSquareReport(text: string): ParsedSquareReport {
   const out: ParsedSquareReport = {
     date: null, net_sales: null, tax: null, fees: null, tips: null,
     mini_cups: null, regular_cups: null, super_cups: null, toppings: null,
+    pints: null,
   };
 
   const d = text.match(
@@ -184,6 +193,7 @@ export function parseSquareReport(text: string): ParsedSquareReport {
   const items = rows.filter((_, i) => i % 2 === 0);
   for (const it of items) {
     if (/extra\s*topping/i.test(it.name)) out.toppings = it.count;
+    else if (/pint/i.test(it.name)) out.pints = it.count;
     else if (/mini/i.test(it.name)) out.mini_cups = it.count;
     else if (/super/i.test(it.name)) out.super_cups = it.count;
     else if (/^regular$/i.test(it.name)) out.regular_cups = it.count;
@@ -196,7 +206,7 @@ export function parseSquareReport(text: string): ParsedSquareReport {
       .map((r) => r.count);
     const tally = new Map<number, number>();
     for (const c of regCounts) tally.set(c, (tally.get(c) ?? 0) + 1);
-    const known = [out.toppings, out.mini_cups, out.super_cups];
+    const known = [out.toppings, out.mini_cups, out.super_cups, out.pints];
     for (const k of known) {
       if (k !== null && tally.has(k)) tally.set(k, (tally.get(k) ?? 0) - 1);
     }
@@ -281,7 +291,8 @@ export function dayProfit(
     Number(sales.mini_cups) * Number(settings.mini_cost) +
       Number(sales.regular_cups) * Number(settings.regular_cost) +
       Number(sales.super_cups) * Number(settings.super_cost) +
-      Number(sales.toppings) * Number(settings.topping_cost);
+      Number(sales.toppings) * Number(settings.topping_cost) +
+      Number(sales.pints ?? 0) * Number(settings.pint_cost);
   // The per-cup costs above are priced on our own mix. A co-packer day pays
   // the per-ounce difference on every ounce served, on top of them.
   const mixUplift =
@@ -290,7 +301,8 @@ export function dayProfit(
           (Number(settings.mix_copacker_cost) - Number(settings.mix_own_cost)) *
             (Number(sales.mini_cups) * Number(settings.mini_oz) +
               Number(sales.regular_cups) * Number(settings.regular_oz) +
-              Number(sales.super_cups) * Number(settings.super_oz)),
+              Number(sales.super_cups) * Number(settings.super_oz) +
+              Number(sales.pints ?? 0) * Number(settings.pint_oz)),
         )
       : 0;
   const cogs = round2(base + mixUplift);

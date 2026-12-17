@@ -602,7 +602,7 @@ export function earningsTotals(
     net += Number(s.net_sales);
     profit += p.profit;
     landlord += p.landlordShare;
-    cups += s.mini_cups + s.regular_cups + s.super_cups;
+    cups += s.mini_cups + s.regular_cups + s.super_cups + (s.pints ?? 0);
   }
   net = round2(net);
   profit = round2(profit);
@@ -663,7 +663,9 @@ export function yearTotals(
     net += Number(s.net_sales);
     profit += p.profit;
     landlord += p.landlordShare;
-    cups += Number(s.mini_cups) + Number(s.regular_cups) + Number(s.super_cups);
+    cups +=
+      Number(s.mini_cups) + Number(s.regular_cups) + Number(s.super_cups) +
+      Number(s.pints ?? 0);
     days++;
     monthsSeen.add(s.work_date.slice(0, 7));
   }
@@ -854,7 +856,7 @@ function summarize(
     profit += p.profit;
     wages += p.labor;
     cogs += p.cogs;
-    cups += s.mini_cups + s.regular_cups + s.super_cups;
+    cups += s.mini_cups + s.regular_cups + s.super_cups + (s.pints ?? 0);
   }
   const n = rows.length;
   return {

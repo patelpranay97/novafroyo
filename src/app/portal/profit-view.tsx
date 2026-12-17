@@ -56,6 +56,7 @@ const COST_FIELDS = [
   ["regular_cost", "Regular (8oz) cost"],
   ["super_cost", "Super (10oz) cost"],
   ["topping_cost", "Extra topping cost"],
+  ["pint_cost", "Pint (16oz) cost"],
   ["landlord_pct", "Landlord share % (base)"],
   ["monthly_rent", "Monthly rent $"],
   ["mix_own_cost", "Our mix $/oz"],
@@ -63,6 +64,7 @@ const COST_FIELDS = [
   ["mini_oz", "Mini cup oz"],
   ["regular_oz", "Regular cup oz"],
   ["super_oz", "Super cup oz"],
+  ["pint_oz", "Pint oz"],
 ] as const;
 
 const MONEY_FIELDS = [
@@ -97,6 +99,7 @@ const COUNT_FIELDS = [
   ["regular_cups", "Regular"],
   ["super_cups", "Super"],
   ["toppings", "Xtra top."],
+  ["pints", "Pints"],
 ] as const;
 
 type FormState = {
@@ -109,6 +112,7 @@ type FormState = {
   regular_cups: string;
   super_cups: string;
   toppings: string;
+  pints: string;
   mix_source: MixSource;
   weather: Weather | "";
   temp_f: string;
@@ -116,7 +120,7 @@ type FormState = {
 
 const emptyForm: FormState = {
   net_sales: "", tax: "", fees: "", tips: "",
-  mini_cups: "", regular_cups: "", super_cups: "", toppings: "",
+  mini_cups: "", regular_cups: "", super_cups: "", toppings: "", pints: "",
   mix_source: "own", weather: "", temp_f: "",
 };
 
@@ -135,6 +139,7 @@ function formFrom(
     regular_cups: String(sale.regular_cups),
     super_cups: String(sale.super_cups),
     toppings: String(sale.toppings),
+    pints: String(sale.pints ?? 0),
     mix_source: sale.mix_source ?? "own",
     weather: sale.weather ?? "",
     temp_f: sale.temp_f === null || sale.temp_f === undefined ? "" : String(sale.temp_f),
@@ -262,13 +267,15 @@ export function ProfitView({
           a +
           r.sales.mini_cups +
           r.sales.regular_cups +
-          r.sales.super_cups,
+          r.sales.super_cups +
+          (r.sales.pints ?? 0),
         0,
       ),
       mini: monthRows.reduce((a, r) => a + r.sales.mini_cups, 0),
       regular: monthRows.reduce((a, r) => a + r.sales.regular_cups, 0),
       super: monthRows.reduce((a, r) => a + r.sales.super_cups, 0),
       toppings: monthRows.reduce((a, r) => a + r.sales.toppings, 0),
+      pints: monthRows.reduce((a, r) => a + (r.sales.pints ?? 0), 0),
     };
   }, [monthRows]);
 
@@ -282,6 +289,13 @@ export function ProfitView({
     return (["mix_source", "weather", "temp_f"] as const).filter(
       (c) => !(c in row),
     );
+  }, [sales]);
+
+  // Pints ship in their own migration, so they get their own guard: without
+  // the column every pint saved would vanish without a word.
+  const pintsMissing = useMemo(() => {
+    const row = sales[0];
+    return row ? !("pints" in row) : false;
   }, [sales]);
 
   // A month can straddle a rate change, so the note names every rate it used
@@ -459,13 +473,15 @@ export function ProfitView({
    * row yet. Days already logged are left alone: a figure corrected by hand
    * shouldn't be quietly replaced by a fresh read.
    */
-  async function pullFromSquare() {
+  /**
+   * Fill the open day from Square. This fills the form and saves nothing:
+   * a day already entered by hand stays as it is until the numbers are
+   * looked at and Save is pressed. Deliberately one day at a time — a
+   * month-wide write was too blunt a tool next to hand-kept rows.
+   */
+  async function pullDayFromSquare() {
+    if (!selDate) return;
     setSqBusy(true);
-    const lastOfMonth = new Date(year, month + 1, 0).getDate();
-    const start = `${prefix}-01`;
-    const monthEnd = `${prefix}-${String(lastOfMonth).padStart(2, "0")}`;
-    // Never ask for days that haven't happened yet.
-    const end = monthEnd < todayStr ? monthEnd : todayStr;
     try {
       const { data } = await supabase.auth.getSession();
       const token = data.session?.access_token;
@@ -476,7 +492,7 @@ export function ProfitView({
           "Content-Type": "application/json",
           Authorization: `Bearer ${token}`,
         },
-        body: JSON.stringify({ start, end }),
+        body: JSON.stringify({ start: selDate, end: selDate }),
       });
       const body = (await res.json().catch(() => ({}))) as {
         days?: SquareDay[];
@@ -484,41 +500,30 @@ export function ProfitView({
         error?: string;
       };
       if (!res.ok) throw new Error(body.error ?? "Square request failed");
-      const days = body.days ?? [];
-      const fresh = days.filter((d) => !salesByDate.has(d.work_date));
-      if (fresh.length === 0) {
-        notify(
-          days.length === 0
-            ? "Square has no sales for those days"
-            : "Every day Square knows about is already logged",
-        );
+      const d = (body.days ?? []).find((x) => x.work_date === selDate);
+      if (!d) {
+        notify("Square has no sales for that day");
         return;
       }
-      const stamp = new Date().toISOString();
-      const { error } = await supabase.from("daily_sales").upsert(
-        fresh.map((d) => ({
-          work_date: d.work_date,
-          net_sales: d.net_sales,
-          tax: d.tax,
-          fees: d.fees,
-          mini_cups: d.mini_cups,
-          regular_cups: d.regular_cups,
-          super_cups: d.super_cups,
-          toppings: d.toppings,
-          updated_at: stamp,
-        })),
-      );
-      if (error) throw new Error(error.message);
-      // Tips only for days that had none — the Week tab owns that figure.
-      const tipRows = fresh
-        .filter((d) => d.tips > 0 && !tipsByDate.has(d.work_date))
-        .map((d) => ({ work_date: d.work_date, amount: d.tips, updated_at: stamp }));
-      if (tipRows.length > 0) await supabase.from("tips").upsert(tipRows);
-      await onChange();
-      const already = days.length - fresh.length;
+      setForm((prev) => ({
+        ...prev,
+        net_sales: String(d.net_sales),
+        tax: String(d.tax),
+        fees: String(d.fees),
+        // A zero from Square shouldn't wipe a tip total the Week tab owns.
+        tips: d.tips > 0 ? String(d.tips) : prev.tips,
+        mini_cups: String(d.mini_cups),
+        regular_cups: String(d.regular_cups),
+        super_cups: String(d.super_cups),
+        toppings: String(d.toppings),
+        pints: String(d.pints),
+        // Square knows none of these — leave what's already chosen.
+        mix_source: prev.mix_source,
+        weather: prev.weather,
+        temp_f: prev.temp_f,
+      }));
       notify(
-        `Pulled ${fresh.length} day${fresh.length === 1 ? "" : "s"} from Square` +
-          (already > 0 ? ` · ${already} already logged` : "") +
+        `Filled ${d.orders} order${d.orders === 1 ? "" : "s"} from Square — review, then save` +
           (body.unmapped?.length
             ? ` · not counted as cups: ${body.unmapped.join(", ")}`
             : ""),
@@ -588,6 +593,7 @@ export function ProfitView({
       super_cups:
         p.super_cups !== null ? String(p.super_cups) : prev.super_cups,
       toppings: p.toppings !== null ? String(p.toppings) : prev.toppings,
+      pints: p.pints !== null ? String(p.pints) : prev.pints,
       // Not in the Square email — whatever was already selected stands.
       mix_source: prev.mix_source,
       weather: prev.weather,
@@ -614,6 +620,7 @@ export function ProfitView({
       regular_cups: count(form.regular_cups),
       super_cups: count(form.super_cups),
       toppings: count(form.toppings),
+      pints: count(form.pints),
     };
     const tipVal = money(form.tips);
     if (
@@ -704,6 +711,7 @@ export function ProfitView({
       regular_cups: count(form.regular_cups),
       super_cups: count(form.super_cups),
       toppings: count(form.toppings),
+      pints: count(form.pints),
       mix_source: form.mix_source,
       updated_at: "",
     };
@@ -808,6 +816,21 @@ export function ProfitView({
             </code>{" "}
             in the Supabase SQL Editor. Until then the calendar can&apos;t show
             weather and co-packer days are priced as our own mix.
+          </p>
+        </Card>
+      )}
+
+      {pintsMissing && (
+        <Card className="border-[#a04a4a]/40">
+          <p className="text-xs leading-relaxed text-charcoal">
+            <span className="font-semibold">Pints aren&apos;t saving.</span>{" "}
+            This database has no <code className="bg-charcoal/5 px-1">pints</code>{" "}
+            column — run{" "}
+            <code className="bg-charcoal/5 px-1">
+              supabase/migration-pints.sql
+            </code>{" "}
+            in the Supabase SQL Editor. Until then pints are counted as zero and
+            their cost is left out of profit.
           </p>
         </Card>
       )}
@@ -986,20 +1009,6 @@ export function ProfitView({
         )}
       </div>
 
-      {missingColumns.length === 0 && salesReady && (
-        <p className="-mt-1 text-center text-[10px] text-muted/80">
-          <button
-            type="button"
-            disabled={sqBusy}
-            onClick={pullFromSquare}
-            className="font-semibold text-charcoal underline underline-offset-2 transition hover:text-muted disabled:opacity-50"
-          >
-            {sqBusy ? "Pulling…" : "Pull from Square"}
-          </button>{" "}
-          · fills any day this month with no sales logged
-        </p>
-      )}
-
       {missingColumns.length === 0 && missingWeather.length > 0 && (
         <p className="-mt-1 text-center text-[10px] text-muted/80">
           {missingWeather.length} day{missingWeather.length === 1 ? "" : "s"} this
@@ -1063,7 +1072,10 @@ export function ProfitView({
                 const margin =
                   net > 0 ? Math.round((r.p.profit / net) * 100) : 0;
                 const cups =
-                  r.sales.mini_cups + r.sales.regular_cups + r.sales.super_cups;
+                  r.sales.mini_cups +
+                  r.sales.regular_cups +
+                  r.sales.super_cups +
+                  (r.sales.pints ?? 0);
                 return `${fmtDayShort(r.sales.work_date)} · ${fmtMoney(r.p.profit)} profit · ${margin}% of sales · ${cups} cups`;
               }}
             />
@@ -1388,14 +1400,28 @@ export function ProfitView({
         >
           <div className="flex flex-col gap-4">
             <div>
-              <SectionLabel>Paste the Square email</SectionLabel>
+              <div className="flex items-baseline justify-between gap-3">
+                <SectionLabel>Fill this day</SectionLabel>
+                <button
+                  type="button"
+                  disabled={sqBusy}
+                  onClick={pullDayFromSquare}
+                  className="text-[10px] font-semibold uppercase tracking-[0.15em] text-charcoal underline underline-offset-2 transition hover:text-muted disabled:opacity-50"
+                >
+                  {sqBusy ? "Pulling…" : "Pull from Square"}
+                </button>
+              </div>
               <textarea
                 value={paste}
                 onChange={(e) => handlePaste(e.target.value)}
-                placeholder="Copy the whole sales-report email and paste it here — everything below fills in by itself. No AI, just pattern matching."
+                placeholder="…or paste the whole sales-report email here — everything below fills in by itself. No AI, just pattern matching."
                 rows={3}
                 className={`${inputCls} mt-2 resize-y text-xs`}
               />
+              <p className="mt-1 text-[10px] text-muted/80">
+                Either way the numbers only land in the boxes below. Nothing is
+                saved until you press Save.
+              </p>
             </div>
 
             <div>
@@ -1422,7 +1448,7 @@ export function ProfitView({
                   </label>
                 ))}
               </div>
-              <div className="mt-2 grid grid-cols-4 gap-2">
+              <div className="mt-2 grid grid-cols-3 gap-2 sm:grid-cols-5">
                 {COUNT_FIELDS.map(([key, label]) => (
                   <label key={key} className="flex flex-col gap-1">
                     <span className="text-[9px] font-semibold uppercase tracking-[0.15em] text-muted">

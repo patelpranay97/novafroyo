@@ -26,6 +26,7 @@ export type SquareDay = {
   regular_cups: number;
   super_cups: number;
   toppings: number;
+  pints: number;
   tips: number;
   /** Orders counted into this day — shown so a thin day can be sanity-checked. */
   orders: number;
@@ -40,7 +41,7 @@ export type SquareAggregate = {
   unmapped: string[];
 };
 
-type Bucket = "mini" | "regular" | "super" | "topping";
+type Bucket = "mini" | "regular" | "super" | "topping" | "pint";
 
 /**
  * The live menu, by catalog variation id. Ids are exact and survive renames;
@@ -51,6 +52,7 @@ const VARIATION_BUCKETS: Record<string, Bucket> = {
   VXQWOA5GS3UCQBCF4MVAFPEM: "regular", // Regular, $8.90
   HXLGLX52DYTV6RM3AMU4DOYY: "super", // Super Nova, $10.90
   W2DXOKQAJPDQPIB5EFPYAEU4: "topping", // Extra Topping, $1.25
+  FZKVQMP4OOATWI5DLGJHLN6C: "pint", // Pint, $15.00 — added 2026-12-14
 };
 
 function bucketFor(
@@ -65,6 +67,7 @@ function bucketFor(
   if (n === "regular" || n === "regular nova") return "regular";
   if (n === "super nova" || n === "super") return "super";
   if (n === "extra topping") return "topping";
+  if (n === "pint") return "pint";
   return null;
 }
 
@@ -121,13 +124,14 @@ type Cents = {
   regular: number;
   super: number;
   topping: number;
+  pint: number;
   orders: number;
 };
 
 function emptyDay(): Cents {
   return {
     net: 0, tax: 0, fees: 0, tips: 0,
-    mini: 0, regular: 0, super: 0, topping: 0, orders: 0,
+    mini: 0, regular: 0, super: 0, topping: 0, pint: 0, orders: 0,
   };
 }
 
@@ -236,6 +240,7 @@ export function aggregate(
       regular_cups: c.regular,
       super_cups: c.super,
       toppings: c.topping,
+      pints: c.pint,
       tips: dollars(c.tips),
       orders: c.orders,
     }));

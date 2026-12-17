@@ -191,6 +191,7 @@ export function ProfitView({
   const wxAbort = useRef<AbortController | null>(null);
   const [fillBusy, setFillBusy] = useState(false);
   const [sqBusy, setSqBusy] = useState(false);
+  const [sqMonthBusy, setSqMonthBusy] = useState(false);
   const [form, setForm] = useState<FormState>({ ...emptyForm });
   const [paste, setPaste] = useState("");
   const [busy, setBusy] = useState(false);
@@ -473,6 +474,84 @@ export function ProfitView({
    * row yet. Days already logged are left alone: a figure corrected by hand
    * shouldn't be quietly replaced by a fresh read.
    */
+  /**
+   * Backfill the visible month from Square, touching only days that have no
+   * sales row yet. Days already logged are left exactly as they are — this
+   * is for catching up, not for correcting. To revise a day that exists,
+   * open it and use the day's own Pull from Square.
+   */
+  async function pullMonthFromSquare() {
+    setSqMonthBusy(true);
+    const lastOfMonth = new Date(year, month + 1, 0).getDate();
+    const start = `${prefix}-01`;
+    const monthEnd = `${prefix}-${String(lastOfMonth).padStart(2, "0")}`;
+    // Never ask for days that haven't happened yet.
+    const end = monthEnd < todayStr ? monthEnd : todayStr;
+    try {
+      const { data } = await supabase.auth.getSession();
+      const token = data.session?.access_token;
+      if (!token) throw new Error("Session expired — sign in again");
+      const res = await fetch("/api/square", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({ start, end }),
+      });
+      const body = (await res.json().catch(() => ({}))) as {
+        days?: SquareDay[];
+        unmapped?: string[];
+        error?: string;
+      };
+      if (!res.ok) throw new Error(body.error ?? "Square request failed");
+      const days = body.days ?? [];
+      const fresh = days.filter((d) => !salesByDate.has(d.work_date));
+      if (fresh.length === 0) {
+        notify(
+          days.length === 0
+            ? "Square has no sales for this month yet"
+            : "Every day Square knows about is already logged",
+        );
+        return;
+      }
+      const stamp = new Date().toISOString();
+      const { error } = await supabase.from("daily_sales").upsert(
+        fresh.map((d) => ({
+          work_date: d.work_date,
+          net_sales: d.net_sales,
+          tax: d.tax,
+          fees: d.fees,
+          mini_cups: d.mini_cups,
+          regular_cups: d.regular_cups,
+          super_cups: d.super_cups,
+          toppings: d.toppings,
+          pints: d.pints,
+          updated_at: stamp,
+        })),
+      );
+      if (error) throw new Error(error.message);
+      // Tips only for days that had none — the Week tab owns that figure.
+      const tipRows = fresh
+        .filter((d) => d.tips > 0 && !tipsByDate.has(d.work_date))
+        .map((d) => ({ work_date: d.work_date, amount: d.tips, updated_at: stamp }));
+      if (tipRows.length > 0) await supabase.from("tips").upsert(tipRows);
+      await onChange();
+      const already = days.length - fresh.length;
+      notify(
+        `Added ${fresh.length} day${fresh.length === 1 ? "" : "s"} from Square` +
+          (already > 0 ? ` · ${already} already logged, left alone` : "") +
+          (body.unmapped?.length
+            ? ` · not counted as cups: ${body.unmapped.join(", ")}`
+            : ""),
+      );
+    } catch (err) {
+      notify(err instanceof Error ? err.message : "Couldn't reach Square");
+    } finally {
+      setSqMonthBusy(false);
+    }
+  }
+
   /**
    * Fill the open day from Square. This fills the form and saves nothing:
    * a day already entered by hand stays as it is until the numbers are
@@ -1008,6 +1087,20 @@ export function ProfitView({
           ),
         )}
       </div>
+
+      {missingColumns.length === 0 && salesReady && (
+        <p className="-mt-1 text-center text-[10px] text-muted/80">
+          <button
+            type="button"
+            disabled={sqMonthBusy}
+            onClick={pullMonthFromSquare}
+            className="font-semibold text-charcoal underline underline-offset-2 transition hover:text-muted disabled:opacity-50"
+          >
+            {sqMonthBusy ? "Pulling…" : "Pull the month from Square"}
+          </button>{" "}
+          · adds only days with nothing logged yet
+        </p>
+      )}
 
       {missingColumns.length === 0 && missingWeather.length > 0 && (
         <p className="-mt-1 text-center text-[10px] text-muted/80">

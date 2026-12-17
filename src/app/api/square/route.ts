@@ -94,8 +94,15 @@ export async function POST(request: Request) {
   // Widen the UTC window a day each side of the local range: the evening of
   // the last local day carries the next UTC date, and aggregate() drops
   // whatever falls outside once it has bucketed by Chicago time.
-  const beginAt = `${start}T00:00:00-12:00`;
-  const endAt = `${end}T23:59:59+12:00`;
+  //
+  // The offsets look backwards and are not. "+12:00" means the stamp is
+  // twelve hours AHEAD of UTC, so midnight there is noon UTC the day before
+  // — which is what widens the start. The mirrored "-12:00" on the end
+  // reaches into the following UTC day, covering a 10 PM Chicago close that
+  // lands at 04:00Z tomorrow. Getting these the wrong way round silently
+  // narrows the window and drops the whole last day.
+  const beginAt = `${start}T00:00:00+12:00`;
+  const endAt = `${end}T23:59:59-12:00`;
 
   try {
     const loc = await locationId();
